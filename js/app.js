@@ -1,8 +1,13 @@
 (function () {
-  const { list, locate } = Vowels;
-  const R = 205;
+  const { accents, locate } = Vowels;
+  const R = 178; // 外側の面の中央
+  const INNER = 104;
+  const OUTER = 280;
   const $ = (id) => document.getElementById(id);
-  const color = (hue, alpha = 1) => `oklch(var(--ringL) var(--ringC) ${hue} / ${alpha})`;
+  const picked = (name) => document.querySelector(`[name=${name}]:checked`).value;
+  const color = (v, alpha) => v.inner
+    ? `color-mix(in srgb, var(--soft) ${Math.round(alpha * 100)}%, var(--bg))`
+    : `color-mix(in srgb, oklch(var(--ringL) var(--ringC) ${v.hue}) ${Math.round(alpha * 100)}%, var(--bg))`;
   const px = (p) => [p.x * R, -p.y * R];
 
   function svg(tag, attrs, parent, text) {
@@ -13,41 +18,41 @@
     return el;
   }
 
-  // 角度から色相を求める。隣り合う母音の色を混ぜ、中間の音は中間の色にする。
-  const outer = list.filter((v) => !v.inner);
-  const turn = (d) => ((d % 360) + 360) % 360;
-  const angle = (p) => turn((Math.atan2(p.y, p.x) * 180) / Math.PI);
-  function hueAt(deg) {
-    const pos = turn(deg - 112.5) / 45;
-    const i = Math.floor(pos) % 8;
-    const a = outer[i].hue;
-    let diff = outer[(i + 1) % 8].hue - a;
-    if (diff > 180) diff -= 360;
-    if (diff < -180) diff += 360;
-    return turn(a + diff * (pos - Math.floor(pos)));
-  }
+  const polar = (r, deg) => {
+    const t = (deg * Math.PI) / 180;
+    return `${(Math.cos(t) * r).toFixed(2)} ${(-Math.sin(t) * r).toFixed(2)}`;
+  };
+
+  let faces = new Map();
 
   function drawRing() {
-    for (let d = 0; d < 360; d += 3) {
-      const p = [d - 0.3, d + 3.3].map((g) => {
-        const r = (g * Math.PI) / 180;
-        return `${(Math.cos(r) * R).toFixed(2)} ${(-Math.sin(r) * R).toFixed(2)}`;
-      });
-      svg('path', { d: `M${p[0]}A${R} ${R} 0 0 0 ${p[1]}`, fill: 'none', 'stroke-width': 20, style: `stroke:${color(hueAt(d + 1.5))}` }, $('band'));
+    $('faces').replaceChildren();
+    $('names').replaceChildren();
+    faces = new Map();
+    for (const v of accents[picked('accent')]) {
+      const top = v.inner === 'top';
+      const d = v.inner
+        ? `M${polar(INNER, 0)}A${INNER} ${INNER} 0 0 ${top ? 0 : 1} ${polar(INNER, 180)}Z`
+        : `M${polar(INNER, v.from)}L${polar(OUTER, v.from)}A${OUTER} ${OUTER} 0 0 0 ${polar(OUTER, v.to)}L${polar(INNER, v.to)}A${INNER} ${INNER} 0 0 1 ${polar(INNER, v.from)}Z`;
+      faces.set(v.ipa, { v, el: svg('path', { class: 'face', d }, $('faces')) });
+      // 名前は、マークが通る面の中央を避けて外側に寄せる
+      const [x, y] = v.inner ? [0, top ? -68 : 58] : [v.x * 232, -v.y * 232];
+      svg('text', { class: 'sym ipa', x, y: y - 9 }, $('names'), v.ipa);
+      svg('text', { class: 'word', x, y: y + 20 }, $('names'), v.word);
     }
-    for (const v of list) {
-      const [x, y] = px(v);
-      const c = v.inner ? 'var(--soft)' : color(v.hue);
-      v.node = svg('circle', { class: 'node', cx: x, cy: y, r: v.inner ? 7 : 15, fill: 'var(--bg)', 'stroke-width': v.inner ? 3 : 6, style: `stroke:${c}` }, $('nodes'));
-      const k = v.inner ? 0 : 1.26;
-      const [lx, ly] = v.inner ? [x + 34, y - 6] : [x * k, y * k];
-      svg('text', { class: 'sym ipa', x: lx, y: ly - 11 }, $('nodes'), v.ipa);
-      svg('text', { class: 'word', x: lx, y: ly + 19 }, $('nodes'), v.word);
+    svg('text', { class: 'axis', x: 0, y: -297 }, $('names'), '口を閉じる');
+    svg('text', { class: 'axis', x: 0, y: 298 }, $('names'), '口を開く');
+    svg('text', { class: 'axis', transform: 'translate(-297 0) rotate(-90)' }, $('names'), '舌が前');
+    svg('text', { class: 'axis', transform: 'translate(297 0) rotate(90)' }, $('names'), '舌が後ろ');
+    light([]);
+  }
+
+  // 近い母音の面ほど濃くする
+  function light(ranked) {
+    for (const { v, el } of faces.values()) {
+      const hit = ranked.find((r) => r.vowel === v);
+      el.style.fill = color(v, 0.26 + 0.7 * (hit ? hit.weight : 0));
     }
-    svg('text', { class: 'axis', x: 0, y: -165 }, $('nodes'), '口を閉じる');
-    svg('text', { class: 'axis', x: 0, y: 172 }, $('nodes'), '口を開く');
-    svg('text', { class: 'axis', x: -152, y: 0 }, $('nodes'), '舌が前');
-    svg('text', { class: 'axis', x: 148, y: 0 }, $('nodes'), '舌が後ろ');
   }
 
   function describe(ranked) {
@@ -59,31 +64,34 @@
     return { big: `${a.vowel.ipa} – ${b.vowel.ipa}`, note: `${a.vowel.word} と ${b.vowel.word} の${side}の音です。` };
   }
 
-  const smoother = Formant.createSmoother(9);
+  const smoother = Formant.createSmoother(5);
   const mark = $('mark');
   let dot = null;
   let trail = [];
-  let lastHeard = 0;
+  let source = null; // 再生中の音（マイクまたは音声ファイル）
+  let lastFrame = 0;
+  let lastVoice = 0;
+  let lastSound = 0;
   let lastText = 0;
 
   function show(f, now) {
-    const r = locate(f, voice());
-    dot = dot ? { x: dot.x + (r.x - dot.x) * 0.3, y: dot.y + (r.y - dot.y) * 0.3 } : { x: r.x, y: r.y };
+    const r = locate(f, picked('voice'), picked('accent'));
+    // 約50ミリ秒で追いつく速さで、今の音の位置へ滑らせる
+    const k = dot ? 1 - Math.exp(-Math.min(100, now - lastFrame) / 50) : 1;
+    dot = dot || { x: r.x, y: r.y };
+    dot = { x: dot.x + (r.x - dot.x) * k, y: dot.y + (r.y - dot.y) * k };
     const [x, y] = px(dot);
-    // 中央に近い音ほど色を薄くする
-    const sat = Math.min(1, Math.hypot(dot.x, dot.y) * 1.3);
-    const fill = `oklch(var(--ringL) calc(var(--ringC) * ${sat.toFixed(2)}) ${hueAt(angle(dot)).toFixed(0)})`;
     mark.setAttribute('cx', x);
     mark.setAttribute('cy', y);
-    mark.style.fill = fill;
     mark.setAttribute('opacity', 1);
+    light(r.ranked);
 
-    trail.push([x, y, fill]);
-    if (trail.length > 40) trail.shift();
+    trail.push([x, y]);
+    if (trail.length > 30) trail.shift();
     $('trail').replaceChildren();
-    trail.forEach(([tx, ty, c], i) => svg('circle', { cx: tx, cy: ty, r: 3 + (i / 40) * 5, opacity: (i / trail.length) * 0.45, style: `fill:${c}` }, $('trail')));
+    trail.forEach(([cx, cy], i) => svg('circle', { cx, cy, r: 2 + (i / 30) * 5, opacity: (i / trail.length) * 0.4 }, $('trail')));
 
-    if (now - lastText < 120) return;
+    if (now - lastText < 100) return;
     lastText = now;
     const t = describe(r.ranked);
     $('big').textContent = t.big;
@@ -97,7 +105,7 @@
       const w = document.createElement('span');
       const bar = document.createElement('i');
       bar.style.width = `${weight * 100}%`;
-      bar.style.background = vowel.inner ? 'var(--soft)' : color(vowel.hue);
+      bar.style.background = color(vowel, 1);
       w.append(bar);
       const n = document.createElement('b');
       n.textContent = `${Math.round(weight * 100)}%`;
@@ -106,86 +114,158 @@
     }));
   }
 
-  function quiet(now) {
-    if (now - lastHeard < 250) return;
+  // 声が途切れたら、マークは最後の位置に薄く残す
+  function rest() {
     smoother.reset();
-    dot = null;
     trail = [];
     $('trail').replaceChildren();
-    mark.setAttribute('opacity', lastHeard ? 0.35 : 0);
+    if (dot) mark.setAttribute('opacity', 0.45);
   }
 
-  const voice = () => document.querySelector('[name=voice]:checked').value;
-  let mic = null;
+  function clear() {
+    rest();
+    dot = null;
+    mark.setAttribute('opacity', 0);
+    light([]);
+    for (const id of ['big', 'hz', 'bars']) $(id).textContent = '';
+  }
 
-  async function start() {
+  function loop() {
+    source.raf = requestAnimationFrame(loop);
+    const now = performance.now();
+    source.node.getFloatTimeDomainData(source.buf);
+    const r = Formant.analyze(source.buf, source.ctx.sampleRate, picked('voice'));
+    const db = 20 * Math.log10(r.level + 1e-9);
+    $('level').style.width = `${Math.max(0, Math.min(100, ((db + 74) / 60) * 100))}%`;
+    const open = source.gate(r, now);
+    if (r.level >= Formant.MIN_LEVEL) lastSound = now;
+    if (open && r.f) {
+      show(smoother.push(r.f), now);
+      lastVoice = now;
+    } else if (now - lastVoice > 120) {
+      rest();
+      // 反応しない理由を伝える
+      if (source.mic && now - lastVoice > 3000 && now - lastText > 1000) {
+        lastText = now;
+        $('note').textContent = now - lastSound > 2000
+          ? 'マイクに音が届いていません。パソコンやスマホの入力マイクの設定を確認してください。'
+          : '音は届いていますが、母音として読み取れていません。声を少し大きくするか、マイクに近づいてください。';
+      }
+    }
+    lastFrame = now;
+  }
+
+  function newContext() {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx.resume();
+    const node = ctx.createAnalyser();
+    node.fftSize = 4096;
+    return { ctx, node, buf: new Float32Array(4096), raf: 0, end() {} };
+  }
+
+  function run(s) {
+    source = s;
+    clear();
+    lastVoice = lastSound = lastFrame = performance.now();
+    $('go').textContent = s.mic ? 'マイクを停止' : '再生を停止';
+    loop();
+  }
+
+  async function startMic() {
     if (!navigator.mediaDevices?.getUserMedia) {
       $('note').textContent = 'このページではマイクを使えません。https:// のURLか、パソコンのChromeで開いてください。';
       return;
     }
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    const ctx = new Ctx();
-    ctx.resume();
-    $('go').disabled = true;
+    const s = newContext();
+    $('go').disabled = $('file').disabled = true;
     try {
       // 通話用の音声補正は母音の特徴を変えてしまうので切る
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
-      const node = ctx.createAnalyser();
-      node.fftSize = 4096;
-      ctx.createMediaStreamSource(stream).connect(node);
-      mic = { ctx, stream, node, buf: new Float32Array(4096), raf: 0 };
+      s.ctx.createMediaStreamSource(stream).connect(s.node);
       stream.getAudioTracks()[0].onended = stop;
-      lastHeard = 0;
-      $('go').textContent = 'マイクを停止';
-      $('note').textContent = '母音を1秒ほど伸ばしてください。';
-      loop();
+      s.mic = true;
+      s.gate = Formant.createGate();
+      s.end = () => stream.getTracks().forEach((t) => t.stop());
+      run(s);
+      $('note').textContent = '声を出してください。';
     } catch (e) {
-      ctx.close();
+      s.ctx.close();
       $('note').textContent = e.name === 'NotAllowedError'
         ? 'マイクが許可されていません。ブラウザの設定でこのページのマイクを許可してから、もう一度開始してください。'
         : e.name === 'NotFoundError'
           ? 'マイクが見つかりません。接続を確認してください。'
           : `マイクを開始できません（${e.name}）。ほかのアプリがマイクを使っていないか確認してください。`;
     }
-    $('go').disabled = false;
+    $('go').disabled = $('file').disabled = false;
+  }
+
+  // 公開されているお手本の録音などを再生し、マイクと同じ方法で判定する
+  async function startFile(file) {
+    stop();
+    const s = newContext();
+    $('go').disabled = $('file').disabled = true;
+    try {
+      const audio = await s.ctx.decodeAudioData(await file.arrayBuffer());
+      const player = s.ctx.createBufferSource();
+      player.buffer = audio;
+      player.connect(s.node);
+      player.connect(s.ctx.destination);
+      s.gate = () => true;
+      s.end = () => {
+        player.onended = null;
+        player.stop();
+      };
+      player.onended = stop;
+      player.start();
+      run(s);
+      $('note').textContent = `${file.name} を再生しています。`;
+    } catch {
+      s.ctx.close();
+      $('note').textContent = `${file.name} を読み込めません。mp3、m4a、wav のファイルを選んでください。`;
+    }
+    $('go').disabled = $('file').disabled = false;
   }
 
   function stop() {
-    if (!mic) return;
-    cancelAnimationFrame(mic.raf);
-    mic.stream.getTracks().forEach((t) => t.stop());
-    mic.ctx.close();
-    mic = null;
-    lastHeard = lastHeard && 1;
-    quiet(performance.now());
+    if (!source) return;
+    cancelAnimationFrame(source.raf);
+    source.end();
+    source.ctx.close();
+    source = null;
+    rest();
+    $('level').style.width = 0;
     $('go').textContent = 'マイクを開始';
   }
 
-  function loop() {
-    mic.raf = requestAnimationFrame(loop);
-    const now = performance.now();
-    mic.node.getFloatTimeDomainData(mic.buf);
-    const r = Formant.analyze(mic.buf, mic.ctx.sampleRate, voice());
-    if (!r) return quiet(now);
-    lastHeard = now;
-    const f = smoother.push(r.f);
-    if (smoother.ready) show(f, now);
+  // 選択を端末に覚えておく
+  for (const name of ['accent', 'voice']) {
+    document.querySelectorAll(`[name=${name}]`).forEach((el) => {
+      try {
+        if (localStorage.getItem(name) === el.value) el.checked = true;
+      } catch {}
+      el.addEventListener('change', () => {
+        try {
+          localStorage.setItem(name, el.value);
+        } catch {}
+        refresh();
+      });
+    });
   }
 
-  drawRing();
-  $('go').addEventListener('click', () => (mic ? stop() : start()));
-  document.addEventListener('visibilitychange', () => document.hidden && stop());
-  document.querySelectorAll('[name=voice]').forEach((el) => {
-    try {
-      if (localStorage.getItem('voice') === el.value) el.checked = true;
-    } catch {}
-    el.addEventListener('change', () => {
-      smoother.reset();
-      try {
-        localStorage.setItem('voice', el.value);
-      } catch {}
-    });
+  function refresh() {
+    clear();
+    drawRing();
+    $('guess').hidden = !(picked('accent') === 'uk' && picked('voice') === 'child');
+  }
+
+  refresh();
+  $('go').addEventListener('click', () => (source ? stop() : startMic()));
+  $('file').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (file) startFile(file);
   });
+  document.addEventListener('visibilitychange', () => document.hidden && stop());
 })();

@@ -6,6 +6,8 @@
   // 声の高さごとの分析帯域。声道が短い人ほど共鳴が高いので、広く取る。
   const RATE = { low: 10000, high: 11000, child: 13500 };
   const WINDOW_SEC = 0.035;
+  // これより小さい音は、マイクに何も届いていないとみなす。
+  const MIN_LEVEL = 0.0002;
 
   // 窓付きsincで標本化周波数を下げる。末尾（最新の音）を基準に length 個を返す。
   function resample(x, from, to, length) {
@@ -131,14 +133,15 @@
     return re.map((r, i) => [r, im[i]]);
   }
 
-  // samples: 直近の音（50ms以上）。母音らしくなければ null。
+  // samples: 直近の音（50ms以上）。level は音の大きさ。
+  // f は共鳴周波数で、母音らしくなければ null。
   function analyze(samples, sampleRate, voice) {
     const rate = Math.min(RATE[voice], sampleRate);
     const x = resample(samples, sampleRate, rate, Math.round(rate * WINDOW_SEC));
     const level = rms(x);
-    if (level < 0.003) return null;
+    if (level < MIN_LEVEL) return { level, f: null };
     const { strength, pitch } = periodicity(x, rate);
-    if (strength < 0.55) return null;
+    if (strength < 0.45) return { level, f: null };
 
     const n = x.length;
     const w = new Float64Array(n);
@@ -153,14 +156,29 @@
         freq: (Math.atan2(im, re) * rate) / (2 * Math.PI),
         width: (-Math.log(Math.hypot(re, im)) * rate) / Math.PI,
       }))
-      .filter((p) => p.freq > 150 && p.freq < rate / 2 - 100 && p.width < 600)
+      .filter((p) => p.freq > 150 && p.freq < rate / 2 - 100 && p.width < 900)
       .sort((p, q) => p.freq - q.freq);
     // F1が1400Hzを超える母音はない。子音や測り間違いなので捨てる。
-    if (peaks.length < 2 || peaks[0].freq > 1400) return null;
+    if (peaks.length < 2 || peaks[0].freq > 1400) return { level, f: null };
     return { f: [peaks[0].freq, peaks[1].freq, peaks[2] ? peaks[2].freq : 0], pitch, level };
   }
 
-  // 直近の数回分の中央値を取り、瞬間的な測り間違いを捨てる。
+  // 周囲の雑音より十分大きい音だけを通す。マイクの感度は機種で大きく違うので、
+  // 固定の音量ではなく、そのとき一番静かだった音との比で決める。
+  function createGate() {
+    let floor = MIN_LEVEL;
+    let last = null;
+    return ({ level, f }, now) => {
+      // 静かになればすぐ下げる。上げる速さは、雑音なら1秒で2倍、
+      // 声らしい音なら10秒で2倍（伸ばした母音を雑音とみなさないため）。
+      const up = last === null ? 1 : 2 ** ((now - last) / (f ? 10000 : 1000));
+      floor = Math.max(MIN_LEVEL, Math.min(level, floor * up));
+      last = now;
+      return level > floor * 2.5;
+    };
+  }
+
+  // 直近の数回分の中央値を取り、瞬間的な測り間違いを捨てる。1回目から値を返す。
   function createSmoother(size) {
     const history = [];
     const median = (v) => {
@@ -173,14 +191,11 @@
         if (history.length > size) history.shift();
         return [0, 1, 2].map((k) => median(history.map((h) => h[k])));
       },
-      get ready() {
-        return history.length >= Math.ceil(size / 2);
-      },
       reset() {
         history.length = 0;
       },
     };
   }
 
-  return { analyze, createSmoother };
+  return { analyze, createGate, createSmoother, MIN_LEVEL };
 });
