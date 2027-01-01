@@ -1,7 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { analyze, createSmoother } = require('../js/formant.js');
-const { list, locate } = require('../js/vowels.js');
+const { analyze, createGate, createSmoother } = require('../js/formant.js');
+const { accents, locate } = require('../js/vowels.js');
+const list = accents.us;
 
 // 声帯の音（パルス列）を共鳴器に通して母音を合成する。
 function synth(formants, pitch, rate = 48000, sec = 0.5) {
@@ -45,22 +46,24 @@ function synth(formants, pitch, rate = 48000, sec = 0.5) {
 }
 
 function measure(signal, rate, voice) {
-  const smooth = createSmoother(7);
+  const smooth = createSmoother(5);
   let f = null;
   for (let end = Math.round(rate * 0.2); end <= signal.length; end += Math.round(rate / 60)) {
     const r = analyze(signal.subarray(Math.max(0, end - 4096), end), rate, voice);
-    if (r) f = smooth.push(r.f);
+    if (r.f) f = smooth.push(r.f);
   }
   return f;
 }
 
-for (const [voice, pitch] of [['low', 120], ['high', 210], ['child', 250]]) {
-  for (const v of list) {
-    test(`${voice}: ${v.ipa} (${v.word}) を正しく判定する`, () => {
-      const f = measure(synth(v[voice], pitch), 48000, voice);
-      assert.ok(f, '母音として検出されない');
-      assert.equal(locate(f, voice).ranked[0].vowel.ipa, v.ipa, `F=${f.map(Math.round)}`);
-    });
+for (const accent of ['us', 'uk']) {
+  for (const [voice, pitch] of [['low', 120], ['high', 210], ['child', 250]]) {
+    for (const v of accents[accent]) {
+      test(`${accent} ${voice}: ${v.ipa} (${v.word}) を正しく判定する`, () => {
+        const f = measure(synth(v[voice], pitch), 48000, voice);
+        assert.ok(f, '母音として検出されない');
+        assert.equal(locate(f, voice, accent).ranked[0].vowel.ipa, v.ipa, `F=${f.map(Math.round)}`);
+      });
+    }
   }
 }
 
@@ -78,9 +81,57 @@ test('44.1kHzのマイクでも判定できる', () => {
   assert.equal(locate(measure(synth(v.low, 120, 44100), 44100, 'low'), 'low').ranked[0].vowel.ipa, 'i');
 });
 
-test('無音と雑音は母音とみなさない', () => {
-  assert.equal(analyze(new Float32Array(4096), 48000, 'low'), null);
+function noise(level) {
   let seed = 1;
-  const noise = Float32Array.from({ length: 4096 }, () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.4);
-  assert.equal(analyze(noise, 48000, 'low'), null);
+  return Float32Array.from({ length: 4096 }, () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed / 2147483647 - 0.5) * level;
+  });
+}
+
+test('無音と雑音は母音とみなさない', () => {
+  assert.equal(analyze(new Float32Array(4096), 48000, 'low').f, null);
+  assert.equal(analyze(noise(0.4), 48000, 'low').f, null);
+});
+
+test('感度の低いマイクの小さな声でも判定できる', () => {
+  for (const v of list) {
+    const quiet = synth(v.low, 120).map((x) => x * 0.02);
+    assert.equal(locate(measure(quiet, 48000, 'low'), 'low').ranked[0].vowel.ipa, v.ipa);
+  }
+});
+
+test('0.1秒の短い母音でも、最初の1回の測定から位置が出る', () => {
+  const v = list[0];
+  const x = new Float32Array(4096);
+  x.set(synth(v.low, 120, 48000, 0.1).subarray(0, 4096));
+  const r = analyze(x, 48000, 'low');
+  assert.ok(r.f);
+  assert.equal(locate(createSmoother(5).push(r.f), 'low').ranked[0].vowel.ipa, 'i');
+});
+
+test('周囲の雑音は通さず、それより大きい声だけを通す', () => {
+  const gate = createGate();
+  const voice = [500, 1500, 2500];
+  let t = 0;
+  for (; t < 5000; t += 16) gate({ level: 0.001, f: null }, t);
+  assert.equal(gate({ level: 0.001, f: null }, t), false);
+  // 5秒伸ばし続けても途切れない
+  for (const end = t + 5000; t < end; t += 16) assert.equal(gate({ level: 0.005, f: voice }, t), true);
+});
+
+test('完全な無音の直後でも、声を雑音とみなさない', () => {
+  const gate = createGate();
+  let t = 0;
+  for (; t < 1000; t += 16) assert.equal(gate({ level: 0, f: null }, t), false);
+  for (; t < 6000; t += 16) assert.equal(gate({ level: 0.004, f: [500, 1500, 2500] }, t), true);
+});
+
+test('リングの面は、すき間なく1周する', () => {
+  for (const vowels of Object.values(accents)) {
+    const outer = vowels.filter((v) => !v.inner);
+    outer.forEach((v, i) => i && assert.equal(v.from, outer[i - 1].to));
+    assert.equal(outer.at(-1).to - outer[0].from, 360);
+    assert.equal(vowels.length - outer.length, 2);
+  }
 });
